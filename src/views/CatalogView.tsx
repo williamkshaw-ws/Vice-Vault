@@ -96,9 +96,9 @@ export default function CatalogView({
   }, [searchQuery, catalogFilters, sortedCatalog.length]);
 
   return (
-    <section className={`${currentUser ? "lg:col-span-6" : "lg:col-span-12 max-w-4xl mx-auto w-full"} space-y-6 ${!currentUser || mobileTab === "catalog" ? "block" : "hidden lg:block"}`}>
+    <section className={`${currentUser ? "lg:col-span-6" : "lg:col-span-12 max-w-4xl mx-auto w-full"} min-w-0 space-y-6 ${!currentUser || mobileTab === "catalog" ? "block" : "hidden lg:block"}`}>
       <div className="bg-neutral-950/40 border border-neutral-850 rounded-2xl shadow-md">
-        <div className="flex items-center justify-between px-4 py-3.5 border-b border-neutral-850 bg-neutral-950 rounded-t-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 border-b border-neutral-850 bg-neutral-950 rounded-t-2xl">
           <div className="flex items-center gap-2.5">
             <BallVaultIcon className="w-5 h-5 text-accent" />
             <span className="text-xs font-black uppercase tracking-wider text-neutral-300">

@@ -1806,7 +1806,7 @@ export default function App() {
   }
 
   return (
-    <div style={{ "--theme-accent-color": accentColor } as React.CSSProperties} className="min-h-screen transition-all duration-300 font-sans bg-black text-neutral-100 selection:bg-accent selection:text-black" id="golf-ball-vault-app">
+    <div style={{ "--theme-accent-color": accentColor } as React.CSSProperties} className="min-h-screen overflow-x-clip transition-all duration-300 font-sans bg-black text-neutral-100 selection:bg-accent selection:text-black" id="golf-ball-vault-app">
       <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-4 focus:bg-accent focus:text-black font-bold outline-none rounded-br-lg">
         Skip to main content
       </a>

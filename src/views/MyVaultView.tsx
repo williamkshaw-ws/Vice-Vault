@@ -287,7 +287,7 @@ export default function MyVaultView({
   if (!currentUser) return null;
 
   return (
-    <section className={`lg:col-span-6 space-y-6 ${mobileTab === "bag" ? "block" : "hidden lg:block"}`}>
+    <section className={`lg:col-span-6 min-w-0 space-y-6 ${mobileTab === "bag" ? "block" : "hidden lg:block"}`}>
       <div className="grid grid-cols-2 gap-4">
         <div className="bg-neutral-900 border border-neutral-800 p-4 rounded-2xl flex items-center justify-between">
           <div>
@@ -374,21 +374,21 @@ export default function MyVaultView({
       )}
 
       <div className="space-y-4">
-        <div className="flex items-center justify-between border-b border-neutral-850 pb-2 gap-2">
-          <div className="flex items-center gap-6">
+        <div className="flex flex-wrap items-center justify-between border-b border-neutral-850 pb-2 gap-y-2.5 gap-x-2">
+          <div className="flex items-center gap-3.5 sm:gap-6">
             <button
               onClick={() => {
                 nativeHaptics.selectionChanged();
                 setBagTab("owned");
               }}
-              className={`flex items-center gap-2 cursor-pointer pb-2 -mb-2.5 transition-colors border-b-2 ${
+              className={`flex items-center gap-1.5 sm:gap-2 cursor-pointer pb-2 -mb-2.5 transition-colors border-b-2 ${
                 bagTab === "owned"
                   ? "border-accent text-white"
                   : "border-transparent text-neutral-500 hover:text-neutral-300"
               }`}
             >
-              <GolfBagIcon className={`w-5 h-5 ${bagTab === "owned" ? "text-neutral-400" : ""}`} />
-              <h2 className="font-sans font-black text-sm sm:text-base uppercase tracking-wider whitespace-nowrap">
+              <GolfBagIcon className={`w-4 h-4 sm:w-5 sm:h-5 ${bagTab === "owned" ? "text-neutral-400" : ""}`} />
+              <h2 className="font-sans font-black text-xs sm:text-base uppercase tracking-wider whitespace-nowrap">
                 My Bag
               </h2>
             </button>
@@ -399,20 +399,20 @@ export default function MyVaultView({
                   nativeHaptics.selectionChanged();
                   setBagTab("wishlist");
                 }}
-                className={`flex items-center gap-2 cursor-pointer pb-2 -mb-2.5 transition-colors border-b-2 ${
+                className={`flex items-center gap-1.5 sm:gap-2 cursor-pointer pb-2 -mb-2.5 transition-colors border-b-2 ${
                   bagTab === "wishlist"
                     ? "border-white text-white"
                     : "border-transparent text-neutral-500 hover:text-neutral-300"
                 }`}
               >
-                <Heart className={`w-4 h-4 ${bagTab === "wishlist" ? "fill-current" : ""}`} />
-                <h2 className="font-sans font-black text-base uppercase tracking-wider whitespace-nowrap">
+                <Heart className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${bagTab === "wishlist" ? "fill-current" : ""}`} />
+                <h2 className="font-sans font-black text-xs sm:text-base uppercase tracking-wider whitespace-nowrap">
                   Wishlist
                 </h2>
               </button>
             )}
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 max-w-full">
             {onOpenRoundModal && (
               <button
                 type="button"

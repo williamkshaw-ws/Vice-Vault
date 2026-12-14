@@ -151,7 +151,7 @@ export default function SharedLockerView({
   if (!sharedLockerOwner) return null;
 
   return (
-    <div style={{ "--theme-accent-color": accentColor } as React.CSSProperties} className="min-h-screen transition-all duration-300 font-sans bg-black text-neutral-100 selection:bg-accent selection:text-black flex flex-col" id="shared-locker-view">
+    <div style={{ "--theme-accent-color": accentColor } as React.CSSProperties} className="min-h-screen overflow-x-clip transition-all duration-300 font-sans bg-black text-neutral-100 selection:bg-accent selection:text-black flex flex-col" id="shared-locker-view">
       <header className="sticky top-0 z-30 shadow-sm border-b border-neutral-850 bg-neutral-950">
         <div className="max-w-4xl mx-auto px-4 py-4 flex items-center justify-between">
           <div className="flex items-center gap-2">

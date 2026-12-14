@@ -139,7 +139,12 @@ svg path[fill="#070707"] {
   --sar: env(safe-area-inset-right, 0px);
 }
 
-/* Global body styling */
+/* Global html & body styling */
+html, body {
+  overflow-x: clip;
+  max-width: 100%;
+}
+
 body {
   background-color: var(--color-black);
   color: var(--color-neutral-100);
