@@ -472,7 +472,9 @@ export default function App() {
       setSharedLockerError(null);
       if (userProfile?.preferredColor) {
         setAccentColor(userProfile.preferredColor);
-      }      fetch(`/api/friends/${encodeURIComponent(userProfile.uid)}/bag/${encodeURIComponent(friendBagUsername)}`)
+      }
+      getAuthHeaders()
+        .then(headers => fetch(`/api/friends/${encodeURIComponent(userProfile.uid)}/bag/${encodeURIComponent(friendBagUsername)}`, { headers }))
         .then(async (res) => {
           const data = await res.json();
           if (res.ok) {
