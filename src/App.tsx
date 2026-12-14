@@ -1805,6 +1805,18 @@ export default function App() {
     );
   }
 
+  const handleOpenLeaderboard = async () => {
+    if (userProfile && userProfile.uid) {
+      const headers = await getAuthHeaders({ "Content-Type": "application/json" });
+      await fetch(`/api/users/${userProfile.uid}/stats`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ totalUniqueBalls: totalUniqueModels, totalBalls: totalOwnedCount })
+      }).catch(e => console.error("Error:", e));
+    }
+    setShowLeaderboard(true);
+  };
+
   return (
     <div style={{ "--theme-accent-color": accentColor } as React.CSSProperties} className="min-h-screen overflow-x-clip transition-all duration-300 font-sans bg-black text-neutral-100 selection:bg-accent selection:text-black" id="golf-ball-vault-app">
       <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:p-4 focus:bg-accent focus:text-black font-bold outline-none rounded-br-lg">
@@ -1813,18 +1825,18 @@ export default function App() {
       
       {/* Sleek Minimal Branded Header */}
       <header className="sticky top-0 z-30 shadow-sm transition-all duration-300 border-b border-neutral-850 bg-neutral-950">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 sm:py-4.5 flex flex-row items-center justify-between gap-2 sm:gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2.5 sm:py-4.5 flex flex-row items-center justify-between gap-2 sm:gap-4">
           
           {/* Left: Logo (and mobile name) */}
-          <div className="flex items-center gap-2 sm:gap-3.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3.5 shrink-0">
             <div className="relative group flex items-center justify-center">
-              <div className="relative w-11 h-11 flex items-center justify-center transition-colors">
-                <img src="/vault-icon.png" alt="Logo" className="h-9 sm:h-11 w-auto object-contain drop-shadow-md" />
+              <div className="relative w-9 h-9 sm:w-11 sm:h-11 flex items-center justify-center transition-colors">
+                <img src="/vault-icon.png" alt="Logo" className="h-8 sm:h-11 w-auto object-contain drop-shadow-md" />
               </div>
             </div>
             {/* Mobile text image stays grouped with the logo */}
             <div className="block sm:hidden">
-              <img src="/vault-name-mobile.png" alt="Golfball Vault" className="h-9 w-auto object-contain" />
+              <img src="/vault-name-mobile.png" alt="Golfball Vault" className="h-8 w-auto object-contain" />
             </div>
           </div>
 
@@ -1834,15 +1846,13 @@ export default function App() {
           </div>
 
           {/* Double Actions: Dropdown Menus */}
-          <div className="flex items-center gap-3 justify-end shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 justify-end min-w-0">
             
-
-            
-            {/* Round Mode Quick Button */}
+            {/* Round Mode Quick Button (Desktop, or Guest on Mobile; moved into User Menu on mobile when signed in) */}
             <button
               aria-label="Round Mode"
               onClick={() => setIsRoundTrackerOpen(true)}
-              className={`border transition-all cursor-pointer flex items-center justify-center p-2 rounded-xl ${
+              className={`${currentUser ? "hidden sm:flex" : "flex"} border transition-all cursor-pointer items-center justify-center p-2 rounded-xl ${
                 activeRound
                   ? "text-emerald-600 dark:text-emerald-400 bg-emerald-100 border-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-500/30 shadow-xs"
                   : "text-neutral-500 hover:text-white border-transparent hover:border-neutral-800 bg-transparent hover:bg-neutral-900"
@@ -1855,21 +1865,11 @@ export default function App() {
               />
             </button>
 
-            {/* Leaderboard Button */}
+            {/* Leaderboard Button (Desktop, or Guest on Mobile; moved into User Menu on mobile when signed in) */}
             <button
               aria-label="Global Leaderboard"
-              onClick={async () => {
-                if (userProfile && userProfile.uid) {
-                  const headers = await getAuthHeaders({ "Content-Type": "application/json" });
-                  await fetch(`/api/users/${userProfile.uid}/stats`, {
-                    method: "POST",
-                    headers,
-                    body: JSON.stringify({ totalUniqueBalls: totalUniqueModels, totalBalls: totalOwnedCount })
-                  }).catch(e => console.error("Error:", e));
-                }
-                setShowLeaderboard(true);
-              }}
-              className="text-neutral-500 hover:text-[#d4af37] border border-transparent hover:border-[#d4af37]/30 transition-all cursor-pointer flex items-center justify-center p-2 rounded-xl bg-transparent hover:bg-[#d4af37]/10"
+              onClick={handleOpenLeaderboard}
+              className={`${currentUser ? "hidden sm:flex" : "flex"} text-neutral-500 hover:text-[#d4af37] border border-transparent hover:border-[#d4af37]/30 transition-all cursor-pointer items-center justify-center p-2 rounded-xl bg-transparent hover:bg-[#d4af37]/10`}
               title="Global Leaderboard"
             >
               <Trophy size={18} />
@@ -1904,28 +1904,28 @@ export default function App() {
                 <span>Syncing...</span>
               </div>
             ) : currentUser ? (
-              <div className="relative" id="user-profile-dropdown-container">
+              <div className="relative min-w-0" id="user-profile-dropdown-container">
                 <button
                   aria-haspopup="true"
                   aria-expanded={userDropdownOpen}
                   aria-controls="user-profile-menu"
                   onClick={() => setUserDropdownOpen(!userDropdownOpen)}
-                  className="text-xs font-mono hover:text-accent border transition-all cursor-pointer flex items-center gap-2 shadow-sm px-3 py-1.5 rounded-xl text-neutral-300 border border-neutral-850 hover:border-neutral-750 bg-neutral-950 hover:bg-neutral-900 relative"
+                  className="text-xs font-mono hover:text-accent border transition-all cursor-pointer flex items-center gap-1.5 sm:gap-2 shadow-sm px-2 sm:px-3 py-1.5 rounded-xl text-neutral-300 border border-neutral-850 hover:border-neutral-750 bg-neutral-950 hover:bg-neutral-900 relative max-w-[165px] sm:max-w-none"
                   id="user-profile-menu-btn"
                 >
-                  <div className="relative">
+                  <div className="relative shrink-0">
                     <AvatarRenderer avatarUrl={userProfile?.avatarUrl} name={userProfile?.displayName || currentUser.displayName || "User"} size="sm" color={accentColor} />
                     {userProfile?.pendingFriendRequestsCount ? (
                       <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-red-500 rounded-full border border-neutral-950"></span>
                     ) : null}
                   </div>
-                  <span>{userProfile?.displayName || currentUser.displayName || "User"}</span>
+                  <span className="truncate">{userProfile?.displayName || currentUser.displayName || "User"}</span>
                   {isAdmin && (
-                    <span className="px-1 py-0.2 rounded border border-accent/30 text-[9px] uppercase tracking-wider font-extrabold text-accent bg-accent/10 leading-none">
+                    <span className="hidden sm:inline-block px-1 py-0.2 rounded border border-accent/30 text-[9px] uppercase tracking-wider font-extrabold text-accent bg-accent/10 leading-none shrink-0">
                       Admin
                     </span>
                   )}
-                  <ChevronDown size={11} className={`text-neutral-500 transition-transform ${userDropdownOpen ? 'rotate-180' : ''}`} />
+                  <ChevronDown size={11} className={`text-neutral-500 shrink-0 transition-transform ${userDropdownOpen ? 'rotate-180' : ''}`} />
                 </button>
  
                 {userDropdownOpen && (
@@ -1991,6 +1991,30 @@ export default function App() {
                       )}
 
                       
+                      {/* Mobile Quick Links: Round Mode & Leaderboard */}
+                      <div className="sm:hidden flex flex-col gap-1 pb-1 mb-1 border-b border-neutral-900">
+                        <button
+                          onClick={() => {
+                            setIsRoundTrackerOpen(true);
+                            setUserDropdownOpen(false);
+                          }}
+                          className="w-full text-left px-2.5 py-2 hover:bg-neutral-900 rounded-lg text-neutral-300 hover:text-white transition-colors flex items-center gap-2 cursor-pointer border border-transparent font-bold"
+                        >
+                          <Flag size={12} className={activeRound ? "fill-emerald-400 text-emerald-400" : "text-accent"} />
+                          <span className="flex-1">{activeRound ? "Live Round" : "Round Mode"}</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            setUserDropdownOpen(false);
+                            handleOpenLeaderboard();
+                          }}
+                          className="w-full text-left px-2.5 py-2 hover:bg-neutral-900 rounded-lg text-neutral-300 hover:text-[#d4af37] transition-colors flex items-center gap-2 cursor-pointer border border-transparent font-bold"
+                        >
+                          <Trophy size={12} className="text-[#d4af37]" />
+                          <span className="flex-1">Leaderboard</span>
+                        </button>
+                      </div>
+
                       {/* Friends Portal */}
                       <button
                         onClick={() => {
