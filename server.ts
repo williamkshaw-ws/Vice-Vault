@@ -91,6 +91,7 @@ interface CatalogItem {
 
 const app = express();
 app.set('trust proxy', 1);
+app.disable('x-powered-by');
 
 // Express 4 ignores rejected promises from async route handlers, which leaves the
 // request hanging. Pass them to the error handler (registered after the routes) instead,
