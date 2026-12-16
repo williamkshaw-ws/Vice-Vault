@@ -88,29 +88,8 @@ describe("one-time import of the bundled JSON data", () => {
     expect(db.read(`catalog/${grouped.id}`)?.groupColor).toBe(true);
     expect(db.read("app_meta/json_data_migration")).toMatchObject({ version: 1 });
   });
-
-  it("copies saved catalog images into Firestore, uploading inline ones to Storage", async () => {
-    writeSpies();
-    const preserved = JSON.parse(
-      fs.readFileSync(path.join(process.cwd(), "data", "preserved_images.json"), "utf-8")
-    );
-    const [id, images] = Object.entries<any>(preserved).find(([, v]) =>
-      String(v.customImage).startsWith("https://")
-    )!;
-    expect(db.read(`preserved_images/${id}`)?.customImage).toBe(images.customImage);
-
-    const inlineIds = Object.entries<any>(preserved)
-      .filter(([, v]) => Object.values(v).some(x => String(x).startsWith("data:image/")))
-      .map(([k]) => k);
-    expect(inlineIds.length).toBeGreaterThan(0);
-    for (const inlineId of inlineIds) {
-      const stored = db.read(`preserved_images/${inlineId}`) ?? {};
-      for (const value of Object.values(stored)) {
-        expect(String(value).startsWith("data:")).toBe(false);
-      }
-    }
-    expect(fake.uploads.length).toBeGreaterThan(0);
-  });
+  // Copying preserved images is covered with fixtures in jsonDataMigration.test.ts:
+  // data/preserved_images.json was removed after the production import ran.
 });
 
 describe("catalog reads and writes go to Firestore only", () => {
