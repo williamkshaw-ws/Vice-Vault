@@ -55,6 +55,10 @@ interface UserProfile {
   totalBalls?: number;
 }
 
+// Password for the App Store review account. Set APPLE_REVIEWER_PASSWORD in the
+// environment; never hardcode it here, because this repository is public.
+const APPLE_REVIEWER_PASSWORD = process.env.APPLE_REVIEWER_PASSWORD || crypto.randomBytes(12).toString("hex");
+
 const INITIAL_ADMIN_PASSWORD = process.env.INITIAL_ADMIN_PASSWORD || (() => {
   const generated = crypto.randomBytes(12).toString("hex");
   console.warn("==========================================================");
@@ -281,7 +285,7 @@ const DEFAULT_USERS: UserProfile[] = [
     role: "User",
     preferredColor: "#2563eb",
     avatarUrl: "preset-1",
-    password: hashPassword("VaultReviewer2026!"),
+    password: hashPassword(APPLE_REVIEWER_PASSWORD),
     shareBag: true,
     emailVerified: true,
     totalUniqueBalls: 4,
@@ -1144,6 +1148,7 @@ if (serviceAccountConfig) {
     isFirebaseAdminInitialized = true;
     console.log("Firebase Admin SDK successfully initialized");
     void ensureJsonDataMigrated();
+    void syncReviewerPassword();
 
 
     // Proactively seed default items and sync local catalog data on boot (skip on Vercel serverless cold starts)
@@ -1168,7 +1173,7 @@ if (serviceAccountConfig) {
               if (authErr.code === 'auth/user-not-found') {
                 console.log(`Seeding missing Firebase Auth user: ${user.email}`);
                 try {
-                  const seedPwd = user.uid === "u-applereviewer" ? "VaultReviewer2026!" : INITIAL_ADMIN_PASSWORD;
+                  const seedPwd = user.uid === "u-applereviewer" ? APPLE_REVIEWER_PASSWORD : INITIAL_ADMIN_PASSWORD;
                   const authUser = await admin.auth().createUser({
                     uid: user.uid,
                     email: user.email,
@@ -1368,30 +1373,58 @@ async function resolveUserDocId(uid: string, emailHint?: string): Promise<string
   return uid;
 }
 
-// User-verification middleware helper
+// Keeps the App Store review account's password in step with APPLE_REVIEWER_PASSWORD.
+// When the variable changes, this updates both the Firebase Auth password and the
+// hash on the Firestore profile (used by /api/auth/signin) on the next cold start,
+// so the old password stops working everywhere.
+async function syncReviewerPassword(): Promise<void> {
+  const newPassword = process.env.APPLE_REVIEWER_PASSWORD;
+  if (!newPassword || !dbAdmin) return;
+  try {
+    const ref = dbAdmin.collection("users").doc("u-applereviewer");
+    const snap = await ref.get();
+    if (!snap.exists) return;
+    const data = snap.data() || {};
+    const stored = typeof data.password === "string" ? data.password.split(":") : [];
+    if (stored.length === 3) {
+      const [iterations, salt, hash] = stored;
+      const derived = await new Promise<Buffer>((resolve, reject) =>
+        crypto.pbkdf2(newPassword, salt, parseInt(iterations, 10), 64, "sha512", (err, key) => (err ? reject(err) : resolve(key)))
+      );
+      const expected = Buffer.from(hash, "hex");
+      if (expected.length === derived.length && crypto.timingSafeEqual(expected, derived)) return; // already in sync
+    }
+    // Firebase Auth first: if it fails, the hash still differs and the next cold start retries.
+    await admin.auth().updateUser(data.authUid || "u-applereviewer", { password: newPassword });
+    await ref.update({ password: hashPassword(newPassword) });
+    console.log("App Store reviewer password updated from APPLE_REVIEWER_PASSWORD");
+  } catch (e) {
+    console.error("Failed to sync the App Store reviewer password:", e);
+  }
+}
+
+// User-verification middleware helper.
+// Admin access comes only from the "Admin" role stored on the user's profile.
+// Never grant it from an email address, username or user id: anyone who managed to
+// register that email or claim that username would become an admin.
 async function verifyAdmin(userId: string | undefined, emailHint?: string): Promise<boolean> {
   if (!userId) return false;
-  if (userId === "u-admin" || userId === "admin") return true;
-  if (emailHint && emailHint.toLowerCase() === "admin@vault.com") return true;
 
   const resolvedId = await resolveUserDocId(userId, emailHint);
-  if (resolvedId === "u-admin" || resolvedId === "admin") return true;
 
   if (dbAdmin) {
     try {
       const docRef = dbAdmin.collection("users").doc(resolvedId);
       const docSnap = await docRef.get();
-      if (docSnap.exists) {
-        const data = docSnap.data();
-        const role = data?.role;
-        if ((role && typeof role === "string" && role.toLowerCase() === "admin") || data?.username?.toLowerCase() === "admin") {
-          return true;
-        }
-      }
+      const role = docSnap.exists ? docSnap.data()?.role : undefined;
+      return typeof role === "string" && role.toLowerCase() === "admin";
     } catch (e) {
       console.error("verifyAdmin failed in Firebase Admin SDK:", e);
+      return false;
     }
   }
+
+  // Local development and tests only (no Firestore): check the local users file.
 
   const users = loadUsers();
   const user = users.find(u => 
@@ -1401,7 +1434,7 @@ async function verifyAdmin(userId: string | undefined, emailHint?: string): Prom
     (emailHint && u.email?.toLowerCase() === emailHint.toLowerCase())
   );
   if (user) {
-    return user.role?.toLowerCase() === "admin" || user.username?.toLowerCase() === "admin";
+    return user.role?.toLowerCase() === "admin";
   }
   return false;
 }
@@ -2883,7 +2916,7 @@ app.get("/api/users/:id/profile", async (req, res) => {
         username: derivedUsername,
         avatarUrl: userRecord.photoURL || "preset-1",
         preferredColor: "#2563eb",
-        role: derivedUsername === "admin" ? "Admin" : "User",
+        role: "User", // Admin is only ever granted explicitly, never from a username
         createdAt: new Date().toISOString(),
         email: email
       };

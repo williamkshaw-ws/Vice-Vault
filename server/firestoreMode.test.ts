@@ -58,6 +58,9 @@ beforeAll(async () => {
   ({ generateMockToken } = await import("./authUtils"));
   app = (await import("../server")).default;
   db = fake.db;
+  // Production has this profile: admin access comes only from its "Admin" role.
+  await db.collection("users").doc("u-admin").set({ uid: "u-admin", username: "admin", role: "Admin" });
+  await db.collection("users").doc("u-impostor").set({ uid: "u-impostor", username: "admin", email: "admin@vault.com", role: "User" });
 }, 60_000);
 
 // Every test also checks that the server kept away from the JSON files.
@@ -144,6 +147,12 @@ describe("catalog reads and writes go to Firestore only", () => {
       .send({ model: "Down", name: "Down", color: "Down" });
     expect(res.status).toBe(500);
     expect(res.body.error).toBeTruthy();
+  });
+
+  it("refuses admin actions to a user whose role is not Admin, whatever their username or email", async () => {
+    writeSpies();
+    const res = await request(app).post("/api/catalog/clear").set(bearer("u-impostor"));
+    expect(res.status).toBe(403);
   });
 
   it("keeps the catalog empty after an admin clears it", async () => {
