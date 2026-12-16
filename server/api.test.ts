@@ -8,19 +8,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 // Never let the API tests reach a real Firebase project, even if a developer has
 // service-account.json or FIREBASE_SERVICE_ACCOUNT set locally. With initializeApp
 // failing, server.ts falls back to its local JSON-file storage.
-vi.mock("firebase-admin", () => {
-  const fail = () => {
-    throw new Error("firebase-admin is disabled in tests");
-  };
-  const admin = {
-    initializeApp: fail,
-    credential: { cert: () => ({}) },
-    auth: fail,
-    firestore: fail,
-    storage: fail,
-  };
-  return { default: admin, ...admin };
+const fail = vi.hoisted(() => () => {
+  throw new Error("firebase-admin is disabled in tests");
 });
+vi.mock("firebase-admin/app", () => ({ initializeApp: fail, cert: () => ({}) }));
+vi.mock("firebase-admin/auth", () => ({ getAuth: fail }));
+vi.mock("firebase-admin/firestore", () => ({ getFirestore: fail, FieldValue: { delete: fail } }));
+vi.mock("firebase-admin/storage", () => ({ getStorage: fail }));
 
 const ADMIN_PASSWORD = "Test-Admin-Pass1!";
 // Unique per run so tests never collide with leftover data.

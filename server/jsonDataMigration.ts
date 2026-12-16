@@ -13,7 +13,7 @@
 // It is additive and safe to run more than once: it only fills in what Firestore lacks
 // (or what the file overrode before), and a marker doc stops it from running again.
 
-import type * as admin from "firebase-admin";
+import type { Firestore } from "firebase-admin/firestore";
 
 export const MIGRATION_COLLECTION = "app_meta";
 export const MIGRATION_DOC_ID = "json_data_migration";
@@ -92,7 +92,7 @@ export function catalogOverridePatch(
 }
 
 export async function migrateJsonDataToFirestore(
-  db: admin.firestore.Firestore,
+  db: Firestore,
   input: JsonMigrationInput
 ): Promise<JsonMigrationResult> {
   const log = input.log ?? (() => {});
