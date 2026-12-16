@@ -10,16 +10,10 @@ import type { FakeFirestore } from "./testing/fakeFirestore";
 // the JSON files except the one-time import of the bundled data/ files.
 const fake = vi.hoisted(() => ({ db: null as any, uploads: [] as string[] }));
 
-vi.mock("firebase-admin/app", () => ({
-  initializeApp: () => ({}),
-  cert: () => ({}),
-}));
-vi.mock("firebase-admin/firestore", async () => {
+vi.mock("firebase-admin", async () => {
   const { FakeFirestore, DELETE_FIELD } = await import("./testing/fakeFirestore");
   fake.db = new FakeFirestore();
-  return { getFirestore: () => fake.db, FieldValue: { delete: () => DELETE_FIELD } };
-});
-vi.mock("firebase-admin/storage", () => {
+  const firestore = Object.assign(() => fake.db, { FieldValue: { delete: () => DELETE_FIELD } });
   const bucket = {
     name: "test-bucket",
     file: (name: string) => ({
@@ -29,13 +23,17 @@ vi.mock("firebase-admin/storage", () => {
       makePublic: async () => {},
     }),
   };
-  return { getStorage: () => ({ bucket: () => bucket }) };
+  const admin = {
+    initializeApp: () => ({}),
+    credential: { cert: () => ({}) },
+    firestore,
+    storage: () => ({ bucket: () => bucket }),
+    auth: () => {
+      throw new Error("Firebase Auth is not available in tests");
+    },
+  };
+  return { default: admin, ...admin };
 });
-vi.mock("firebase-admin/auth", () => ({
-  getAuth: () => {
-    throw new Error("Firebase Auth is not available in tests");
-  },
-}));
 
 let app: Express;
 let db: FakeFirestore;

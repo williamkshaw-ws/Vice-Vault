@@ -2,10 +2,7 @@ import "dotenv/config";
 import express from "express";
 import path from "path";
 import fs from "fs";
-import { initializeApp, cert } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
-import { getFirestore, FieldValue, type DocumentReference, type Firestore } from "firebase-admin/firestore";
-import { getStorage } from "firebase-admin/storage";
+import admin from "firebase-admin";
 import crypto from "crypto";
 import rateLimit from "express-rate-limit";
 import { SCRAPED_BALLS } from "./src/constants";
@@ -94,7 +91,6 @@ interface CatalogItem {
 
 const app = express();
 app.set('trust proxy', 1);
-app.disable('x-powered-by');
 
 // Express 4 ignores rejected promises from async route handlers, which leaves the
 // request hanging. Pass them to the error handler (registered after the routes) instead,
@@ -202,7 +198,7 @@ app.use("/api", async (req, res, next) => {
     }
   } else if (isFirebaseAdminInitialized) {
     try {
-      const decodedToken = await getAuth().verifyIdToken(token);
+      const decodedToken = await admin.auth().verifyIdToken(token);
       (req as any).user = { uid: decodedToken.uid, email: decodedToken.email };
       await resolveUserDocId(decodedToken.uid, decodedToken.email);
     } catch (err) {
@@ -662,7 +658,7 @@ function saveUserData(uid: string, data: any) {
   }
 }
 
-async function deleteFirestoreDocAndSubcollections(docRef: DocumentReference) {
+async function deleteFirestoreDocAndSubcollections(docRef: admin.firestore.DocumentReference) {
   const subcollections = await docRef.listCollections();
   for (const sub of subcollections) {
     const docs = await sub.get();
@@ -759,7 +755,7 @@ async function cleanDatabaseFields() {
       console.log("Fetching active users from Firebase Auth...");
       let nextPageToken: string | undefined = undefined;
       do {
-        const listUsersResult = await getAuth().listUsers(1000, nextPageToken);
+        const listUsersResult = await admin.auth().listUsers(1000, nextPageToken);
         for (const userRecord of listUsersResult.users) {
           const emailLower = userRecord.email?.toLowerCase();
           if (emailLower === "admin@vault.com") {
@@ -772,7 +768,7 @@ async function cleanDatabaseFields() {
             // Delete this random user from Firebase Auth!
             console.log(`Pruning unauthorized Auth user: ${userRecord.email} (${userRecord.uid})`);
             try {
-              await getAuth().deleteUser(userRecord.uid);
+              await admin.auth().deleteUser(userRecord.uid);
             } catch (delErr) {
               console.error(`Failed to delete user ${userRecord.email} from Auth:`, delErr);
             }
@@ -1041,7 +1037,7 @@ async function uploadBase64ToStorage(base64Str: string | null | undefined, folde
       const buffer = Buffer.from(base64Data, 'base64');
       const uuid = 'xxxx-xxxx-xxxx'.replace(/[x]/g, () => (Math.random() * 16 | 0).toString(16));
       const filename = `${folder}/${Date.now()}-${uuid}.${ext}`;
-      const bucket = getStorage().bucket();
+      const bucket = admin.storage().bucket();
       const file = bucket.file(filename);
 
       await file.save(buffer, {
@@ -1080,7 +1076,7 @@ async function uploadBase64ToStorage(base64Str: string | null | undefined, folde
 
 // --- FIREBASE ADMIN SDK INTEGRATION SETUP ---
 const SERVICE_ACCOUNT_FILE = path.join(process.cwd(), "service-account.json");
-let dbAdmin: Firestore | null = null;
+let dbAdmin: admin.firestore.Firestore | null = null;
 let isFirebaseAdminInitialized = false;
 
 function readBundledJson<T>(fileName: string, fallback: T): T {
@@ -1143,11 +1139,11 @@ if (fs.existsSync(SERVICE_ACCOUNT_FILE)) {
 if (serviceAccountConfig) {
   try {
     const storageBucket = process.env.VITE_FIREBASE_STORAGE_BUCKET || process.env.FIREBASE_STORAGE_BUCKET || `${serviceAccountConfig.project_id}.firebasestorage.app`;
-    initializeApp({
-      credential: cert(serviceAccountConfig),
+    admin.initializeApp({
+      credential: admin.credential.cert(serviceAccountConfig),
       storageBucket
     });
-    dbAdmin = getFirestore();
+    dbAdmin = admin.firestore();
     dbAdmin.settings({ ignoreUndefinedProperties: true });
     isFirebaseAdminInitialized = true;
     console.log("Firebase Admin SDK successfully initialized");
@@ -1172,13 +1168,13 @@ if (serviceAccountConfig) {
         for (const user of DEFAULT_USERS) {
           if (user.email) {
             try {
-              await getAuth().getUserByEmail(user.email);
+              await admin.auth().getUserByEmail(user.email);
             } catch (authErr: any) {
               if (authErr.code === 'auth/user-not-found') {
                 console.log(`Seeding missing Firebase Auth user: ${user.email}`);
                 try {
                   const seedPwd = user.uid === "u-applereviewer" ? APPLE_REVIEWER_PASSWORD : INITIAL_ADMIN_PASSWORD;
-                  const authUser = await getAuth().createUser({
+                  const authUser = await admin.auth().createUser({
                     uid: user.uid,
                     email: user.email,
                     password: seedPwd,
@@ -1399,7 +1395,7 @@ async function syncReviewerPassword(): Promise<void> {
       if (expected.length === derived.length && crypto.timingSafeEqual(expected, derived)) return; // already in sync
     }
     // Firebase Auth first: if it fails, the hash still differs and the next cold start retries.
-    await getAuth().updateUser(data.authUid || "u-applereviewer", { password: newPassword });
+    await admin.auth().updateUser(data.authUid || "u-applereviewer", { password: newPassword });
     await ref.update({ password: hashPassword(newPassword) });
     console.log("App Store reviewer password updated from APPLE_REVIEWER_PASSWORD");
   } catch (e) {
@@ -1690,7 +1686,7 @@ async function saveGlobalCatalogItem(item: CatalogItem): Promise<void> {
       const firestoreData: any = { ...data };
       Object.keys(firestoreData).forEach(key => {
         if (firestoreData[key] === undefined) {
-          firestoreData[key] = FieldValue.delete();
+          firestoreData[key] = admin.firestore.FieldValue.delete();
         }
       });
       await dbAdmin.collection("catalog").doc(id).set(firestoreData, { merge: true });
@@ -1777,7 +1773,7 @@ app.post("/api/auth/signup", authLimiter, async (req, res) => {
   let authUid = `u-${cleanUsername}`;
   if (isFirebaseAdminInitialized) {
     try {
-      const userRecord = await getAuth().createUser({
+      const userRecord = await admin.auth().createUser({
         email: emailLower,
         password: password,
         displayName: displayName.trim()
@@ -1904,7 +1900,7 @@ app.post("/api/auth/forgot-password", authLimiter, async (req, res) => {
     try {
       let resetUrl = "";
       if (isFirebaseAdminInitialized) {
-        const rawLink = await getAuth().generatePasswordResetLink(user.email, {
+        const rawLink = await admin.auth().generatePasswordResetLink(user.email, {
           url: "https://golfballvault.app/reset-password",
           handleCodeInApp: false
         });
@@ -2010,14 +2006,14 @@ app.post("/api/auth/reset-password-sync", authLimiter, async (req, res) => {
       // If reset via signed backend token, also update Firebase Auth password so both stay in sync
       if (token) {
         try {
-          const authUser = await getAuth().getUserByEmail(cleanEmail);
+          const authUser = await admin.auth().getUserByEmail(cleanEmail);
           if (authUser) {
-            await getAuth().updateUser(authUser.uid, { password: newPassword });
+            await admin.auth().updateUser(authUser.uid, { password: newPassword });
           }
         } catch (authErr) {
           if (matchedUser?.authUid) {
             try {
-              await getAuth().updateUser(matchedUser.authUid, { password: newPassword });
+              await admin.auth().updateUser(matchedUser.authUid, { password: newPassword });
             } catch {}
           }
         }
@@ -2057,7 +2053,7 @@ app.post("/api/auth/send-verification-email", authLimiter, async (req, res) => {
       let verifyUrl = "";
       if (isFirebaseAdminInitialized) {
         try {
-          const rawLink = await getAuth().generateEmailVerificationLink(targetEmail, {
+          const rawLink = await admin.auth().generateEmailVerificationLink(targetEmail, {
             url: "https://golfballvault.app/verify-email",
             handleCodeInApp: false
           });
@@ -2118,7 +2114,7 @@ app.post("/api/auth/verify-email", authLimiter, async (req, res) => {
       let authorized = false;
       if (isFirebaseAdminInitialized) {
         try {
-          const authUser = await getAuth().getUserByEmail(targetEmail);
+          const authUser = await admin.auth().getUserByEmail(targetEmail);
           if (authUser && authUser.emailVerified) {
             authorized = true;
           }
@@ -2175,15 +2171,15 @@ app.post("/api/auth/verify-email", authLimiter, async (req, res) => {
 
       // Also ensure Firebase Auth user has emailVerified: true
       try {
-        const authUser = await getAuth().getUserByEmail(targetEmail);
+        const authUser = await admin.auth().getUserByEmail(targetEmail);
         if (authUser && !authUser.emailVerified) {
-          await getAuth().updateUser(authUser.uid, { emailVerified: true });
+          await admin.auth().updateUser(authUser.uid, { emailVerified: true });
           console.log(`Updated emailVerified in Firebase Auth for ${targetEmail}`);
         }
       } catch (authErr) {
         if (targetUser && (targetUser.authUid || targetUser.uid)) {
           try {
-            await getAuth().updateUser(targetUser.authUid || targetUser.uid, { emailVerified: true });
+            await admin.auth().updateUser(targetUser.authUid || targetUser.uid, { emailVerified: true });
           } catch (e2) {}
         }
       }
@@ -2263,7 +2259,7 @@ app.post("/api/users/:id/email", authLimiter, async (req, res) => {
       const authUidToUpdate = user.authUid || (resolvedId.startsWith("u-") ? resolvedId : undefined);
       if (authUidToUpdate) {
         try {
-          await getAuth().updateUser(authUidToUpdate, {
+          await admin.auth().updateUser(authUidToUpdate, {
             email: cleanNewEmail,
             emailVerified: false
           });
@@ -2276,9 +2272,9 @@ app.post("/api/users/:id/email", authLimiter, async (req, res) => {
 
       if (!updatedInAuth && oldEmail) {
         try {
-          const existingAuth = await getAuth().getUserByEmail(oldEmail);
+          const existingAuth = await admin.auth().getUserByEmail(oldEmail);
           if (existingAuth) {
-            await getAuth().updateUser(existingAuth.uid, {
+            await admin.auth().updateUser(existingAuth.uid, {
               email: cleanNewEmail,
               emailVerified: false
             });
@@ -2300,7 +2296,7 @@ app.post("/api/users/:id/email", authLimiter, async (req, res) => {
       let verifyUrl = "";
       if (isFirebaseAdminInitialized) {
         try {
-          const rawLink = await getAuth().generateEmailVerificationLink(cleanNewEmail, {
+          const rawLink = await admin.auth().generateEmailVerificationLink(cleanNewEmail, {
             url: "https://golfballvault.app/verify-email",
             handleCodeInApp: false
           });
@@ -2898,7 +2894,7 @@ app.get("/api/users/:id/profile", async (req, res) => {
   
   if (!user && isFirebaseAdminInitialized && dbAdmin && !id.startsWith("u-")) {
     try {
-      const userRecord = await getAuth().getUser(id);
+      const userRecord = await admin.auth().getUser(id);
       const email = userRecord.email || "";
       const displayName = userRecord.displayName || email.split("@")[0] || "user";
       const cleanUsername = cleanUsernameString(displayName) || "user";
@@ -3236,7 +3232,7 @@ app.post("/api/users", async (req, res) => {
       return res.status(400).json({ error: "Password is too weak. It must be at least 8 characters long and contain uppercase, lowercase, numbers, and special characters." });
     }
     try {
-      const userRecord = await getAuth().createUser({
+      const userRecord = await admin.auth().createUser({
         email: emailLower,
         password: password,
         displayName: displayName.trim()
@@ -3412,7 +3408,7 @@ app.patch("/api/users/:id", async (req, res) => {
           authUpdates.photoURL = (avatarUrl.startsWith("http://") || avatarUrl.startsWith("https://")) ? avatarUrl : null;
         }
         if (Object.keys(authUpdates).length > 0) {
-          await getAuth().updateUser(authUidToUpdate, authUpdates);
+          await admin.auth().updateUser(authUidToUpdate, authUpdates);
           updatedInAuth = true;
           console.log(`Successfully updated Auth credentials for user ${authUidToUpdate} in Firebase Auth`);
         }
@@ -3423,7 +3419,7 @@ app.patch("/api/users/:id", async (req, res) => {
 
     if (!updatedInAuth && oldEmail) {
       try {
-        const existingAuth = await getAuth().getUserByEmail(oldEmail);
+        const existingAuth = await admin.auth().getUserByEmail(oldEmail);
         if (existingAuth) {
           const authUpdates: any = {};
           if (email !== undefined) authUpdates.email = email.trim();
@@ -3431,7 +3427,7 @@ app.patch("/api/users/:id", async (req, res) => {
           if (displayName !== undefined) authUpdates.displayName = displayName.trim();
           if (avatarUrl !== undefined) authUpdates.photoURL = (avatarUrl.startsWith("http://") || avatarUrl.startsWith("https://")) ? avatarUrl : null;
           if (Object.keys(authUpdates).length > 0) {
-            await getAuth().updateUser(existingAuth.uid, authUpdates);
+            await admin.auth().updateUser(existingAuth.uid, authUpdates);
             console.log(`Updated Auth credentials via old email lookup for ${oldEmail} in Firebase Auth`);
           }
         }
@@ -3533,7 +3529,7 @@ app.delete("/api/users/:id", async (req, res) => {
   const isMockUser = !targetUser.authUid || targetUser.authUid.startsWith("u-");
   if (isFirebaseAdminInitialized && !isMockUser && targetUser.authUid) {
     try {
-      await getAuth().deleteUser(targetUser.authUid);
+      await admin.auth().deleteUser(targetUser.authUid);
       console.log(`Successfully deleted user ${targetUser.authUid} from Firebase Auth`);
     } catch (authErr: any) {
       console.error(`Failed to delete user from Firebase Auth:`, authErr);
@@ -3712,7 +3708,7 @@ app.post("/api/catalog/bulk", async (req, res) => {
         const firestoreData: any = { ...dataToSave };
         Object.keys(firestoreData).forEach(key => {
           if (firestoreData[key] === undefined) {
-            firestoreData[key] = FieldValue.delete();
+            firestoreData[key] = admin.firestore.FieldValue.delete();
           }
         });
         batch.set(catDocRef, firestoreData, { merge: true });

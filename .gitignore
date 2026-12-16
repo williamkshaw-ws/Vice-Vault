@@ -30,4 +30,3 @@ ios/App/Pods/
 ios/App/.build/
 *.xcuserdata
 ios/App/App/public/
-.firebase/

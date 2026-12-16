@@ -1,33 +1,22 @@
-# Golf Ball Vault
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+</div>
 
-Golf Ball Vault is a collection tracker for golf balls, live at [golfballvault.app](https://golfballvault.app) and on iOS. Players can:
+# Run and deploy your AI Studio app
 
-- Browse the ball catalog and add missing balls with photos
-- Track their own collection (locker and bag) and a wishlist
-- Log rounds and lost balls
-- Connect with friends, compare on the leaderboard, and make trading cards
-- Import and export their collection as a spreadsheet
+This contains everything you need to run your app locally.
+https://ai.studio/apps/0d0e4411-c5eb-4aba-97a4-93b6964f0898
 
-## Stack
+## Run Locally
 
-- **Front end:** React 19, Vite, Tailwind CSS 4, zustand (`src/`)
-- **Server:** Express in `server.ts`, with Firebase Admin and Firestore for data and Firebase Auth for accounts (`server/` holds helpers and tests)
-- **Hosting:** Vercel. `npm run build` bundles the server to `dist/server.cjs`, which `api/index.ts` serves; every push to `main` deploys.
-- **iOS:** Capacitor 8 wrapper in `ios/` (bundle `com.williamkshaw.vicevault`)
+**Prerequisites:**  Node.js
 
-## Run locally
 
-**Prerequisites:** Node.js 22
-
-1. Install dependencies: `npm install`
-2. Copy `.env.example` to `.env.local` and fill in what you need. Without Firebase credentials the server stores data in local JSON files under `data/`, which is fine for development.
-3. Start the app: `npm run dev` (Express plus Vite on one port)
-
-## iOS
-
-- `npm run ios:sync` builds the web app and syncs it into the Xcode project.
-- `npm run ios:open` opens the project in Xcode.
-
+1. Install dependencies:
+   `npm install`
+2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
+3. Run the app:
+   `npm run dev`
 ## Tests and checks
 
 - `npm test` runs the test suite once (`npm run test:watch` re-runs on save).
