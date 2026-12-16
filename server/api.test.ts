@@ -186,3 +186,25 @@ describe("locker (bag) API access control", () => {
     expect(tooBig.status).toBe(400);
   });
 });
+
+describe("catalog API in local file mode", () => {
+  it("serves the bundled catalog with default grouping fields filled in", async () => {
+    const res = await request(app).get("/api/catalog");
+    expect(res.status).toBe(200);
+    expect(res.body.length).toBeGreaterThan(0);
+    for (const item of res.body) {
+      expect(typeof item.groupColor).toBe("boolean");
+      expect(typeof item.groupVariation).toBe("boolean");
+      expect(Array.isArray(item.bundleItems)).toBe(true);
+      expect(item.rarity).toBeTruthy();
+    }
+  });
+
+  it("answers malformed JSON with a 400, not a 500", async () => {
+    const res = await request(app)
+      .post("/api/catalog")
+      .set("Content-Type", "application/json")
+      .send("{not json");
+    expect(res.status).toBe(400);
+  });
+});

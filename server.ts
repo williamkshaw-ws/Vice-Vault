@@ -6,6 +6,7 @@ import admin from "firebase-admin";
 import crypto from "crypto";
 import rateLimit from "express-rate-limit";
 import { SCRAPED_BALLS } from "./src/constants";
+import { migrateJsonDataToFirestore, type BundledCatalogItem } from "./server/jsonDataMigration";
 import {
   encryptUsername,
   decryptUsername,
@@ -86,6 +87,29 @@ interface CatalogItem {
 
 const app = express();
 app.set('trust proxy', 1);
+
+// Express 4 ignores rejected promises from async route handlers, which leaves the
+// request hanging. Pass them to the error handler (registered after the routes) instead,
+// so a failed database write answers with a 500 rather than a timeout.
+for (const method of ["get", "post", "put", "patch", "delete"] as const) {
+  const original = (app as any)[method].bind(app);
+  (app as any)[method] = (routePath: any, ...handlers: any[]) => {
+    if (handlers.length === 0) return original(routePath); // app.get(setting)
+    const wrapped = handlers.map(h =>
+      typeof h === "function" && h.length < 4
+        ? (req: express.Request, res: express.Response, next: express.NextFunction) => {
+            try {
+              const out = h(req, res, next);
+              if (out && typeof out.then === "function") out.catch(next);
+            } catch (err) {
+              next(err);
+            }
+          }
+        : h
+    );
+    return original(routePath, ...wrapped);
+  };
+}
 
 // Standard security headers (applied to every response)
 app.use((req, res, next) => {
@@ -199,7 +223,12 @@ app.use("/api", async (req, res, next) => {
   next();
 });
 
-// Paths for JSON file persistence
+// Paths for JSON file persistence.
+// These files are only the store for local development without Firebase (and the tests).
+// When Firebase Admin is initialized (production), every read and write goes to Firestore:
+// on Vercel this directory is /tmp, which is wiped between cold starts. The files in
+// data/ that hold production data are imported into Firestore once by
+// server/jsonDataMigration.ts (see ensureJsonDataMigrated below).
 const BUNDLED_DATA_DIR = path.join(process.cwd(), "data");
 const DATA_DIR = process.env.VERCEL ? path.join("/tmp", "data") : BUNDLED_DATA_DIR;
 const USERS_FILE = path.join(DATA_DIR, "users.json");
@@ -207,19 +236,8 @@ const CATALOG_FILE = path.join(DATA_DIR, "catalog.json");
 const USERS_DATA_DIR = path.join(DATA_DIR, "users_data");
 const PRESERVED_IMAGES_FILE = path.join(DATA_DIR, "preserved_images.json");
 
-// Ensure data exists in writable location if in Vercel serverless environment
-if (process.env.VERCEL) {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    if (fs.existsSync(BUNDLED_DATA_DIR)) {
-      fs.cpSync(BUNDLED_DATA_DIR, DATA_DIR, { recursive: true });
-    }
-  } catch (err) {
-    console.warn("Notice: copying bundled data to /tmp/data:", err);
-  }
-}
+// No need to copy data/ into /tmp on Vercel: every loader below falls back to the
+// bundled file when the writable copy does not exist yet.
 
 // Dynamic directory and file creation if not exists
 if (!fs.existsSync(DATA_DIR)) {
@@ -441,8 +459,16 @@ function sanitizeId(model: string, color: string, name?: string, variation?: str
 // Initial Standard Catalog templates
 const DEFAULT_CATALOG: CatalogItem[] = SCRAPED_BALLS;
 
+// True when Firestore is the data store (production). The JSON files are then never used.
+function usingFirestore(): boolean {
+  return dbAdmin !== null;
+}
+
 let _cachedUsers: UserProfile[] | null = null;
 function loadUsers(): UserProfile[] {
+  // With Firestore, user profiles live in the "users" collection. The built-in default
+  // accounts stay available in memory for the lookups that fall back to them.
+  if (usingFirestore()) return DEFAULT_USERS;
   if (_cachedUsers) return _cachedUsers;
   try {
     const targetFile = fs.existsSync(USERS_FILE)
@@ -462,6 +488,8 @@ function loadUsers(): UserProfile[] {
 }
 
 function saveUsers(users: UserProfile[]) {
+  // With Firestore, callers write the changed profile to Firestore themselves.
+  if (usingFirestore()) return;
   _cachedUsers = users;
   try {
     fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), "utf-8");
@@ -492,6 +520,7 @@ function loadCatalog(): CatalogItem[] {
 }
 
 function saveCatalog(catalog: CatalogItem[]) {
+  if (usingFirestore()) return;
   _cachedCatalog = catalog;
   try {
     fs.writeFileSync(CATALOG_FILE, JSON.stringify(catalog, null, 2), "utf-8");
@@ -526,6 +555,7 @@ function loadPreservedImagesLocal(): Record<string, PreservedImages> {
 }
 
 function savePreservedImagesLocal(data: Record<string, PreservedImages>) {
+  if (usingFirestore()) return;
   _cachedImages = data;
   try {
     fs.writeFileSync(PRESERVED_IMAGES_FILE, JSON.stringify(data, null, 2), "utf-8");
@@ -553,6 +583,7 @@ async function preserveCatalogImages(
     } catch (error) {
       console.error("Firestore preserveCatalogImages failed:", error);
     }
+    return;
   }
 
   const localData = loadPreservedImagesLocal();
@@ -565,6 +596,7 @@ async function preserveCatalogImages(
 
 async function lookupPreservedImages(id: string): Promise<PreservedImages | null> {
   if (dbAdmin) {
+    await ensureJsonDataMigrated();
     try {
       const docSnap = await dbAdmin.collection("preserved_images").doc(id).get();
       if (docSnap.exists) {
@@ -573,6 +605,7 @@ async function lookupPreservedImages(id: string): Promise<PreservedImages | null
     } catch (error) {
       console.error("Firestore lookupPreservedImages failed:", error);
     }
+    return null;
   }
 
   const localData = loadPreservedImagesLocal();
@@ -588,6 +621,7 @@ function getUserDataPath(uid: string): string {
 }
 
 function loadUserData(uid: string) {
+  if (usingFirestore()) return null;
   let filePath = getUserDataPath(uid);
   try {
     if (!fs.existsSync(filePath)) {
@@ -607,6 +641,9 @@ function loadUserData(uid: string) {
 }
 
 function saveUserData(uid: string, data: any) {
+  if (usingFirestore()) {
+    throw new Error("saveUserData called while Firestore is the data store");
+  }
   const filePath = getUserDataPath(uid);
   try {
     const existing = loadUserData(uid) || {};
@@ -741,71 +778,74 @@ async function cleanDatabaseFields() {
     }
   }
 
-  // 2. Prune legacy user data files and clean/seed remaining lockers
-  if (fs.existsSync(USERS_DATA_DIR)) {
-    try {
-      const files = fs.readdirSync(USERS_DATA_DIR);
-      for (const file of files) {
-        if (file.endsWith(".json")) {
-          const fileUid = file.slice(0, -5);
-          if (!allowedUids.has(fileUid)) {
-            console.log(`Pruning legacy user data file: ${file}`);
-            try {
-              fs.unlinkSync(path.join(USERS_DATA_DIR, file));
-            } catch (err) {
-              console.error(`Failed to delete file ${file}:`, err);
+  // Steps 2 and 3 only apply to the local JSON-file store.
+  if (!usingFirestore()) {
+    // 2. Prune legacy user data files and clean/seed remaining lockers
+    if (fs.existsSync(USERS_DATA_DIR)) {
+      try {
+        const files = fs.readdirSync(USERS_DATA_DIR);
+        for (const file of files) {
+          if (file.endsWith(".json")) {
+            const fileUid = file.slice(0, -5);
+            if (!allowedUids.has(fileUid)) {
+              console.log(`Pruning legacy user data file: ${file}`);
+              try {
+                fs.unlinkSync(path.join(USERS_DATA_DIR, file));
+              } catch (err) {
+                console.error(`Failed to delete file ${file}:`, err);
+              }
             }
           }
         }
-      }
-    } catch (e) {
-      console.error("Failed to prune legacy user data files:", e);
-    }
-  }
-
-  // Clean/seed lockers for allowed local users
-  for (const u of updatedLocalUsers) {
-    const uPath = getUserDataPath(u.uid);
-    let data: any = {};
-    if (fs.existsSync(uPath)) {
-      try {
-        data = JSON.parse(fs.readFileSync(uPath, "utf-8"));
       } catch (e) {
-        console.error(`Failed to parse user data for ${u.uid}:`, e);
+        console.error("Failed to prune legacy user data files:", e);
       }
     }
-    
-    // Seed default locker if missing or empty or for admin/user default accounts
-    if (u.uid === "admin" || u.uid === "user" || !data.balls || !Array.isArray(data.balls) || data.balls.length === 0) {
-      data.balls = [...DEFAULT_LOCKER];
-      console.log(`Seeding default locker for local user ${u.uid}`);
-    } else {
-      data.balls = data.balls.map((b: any) => cleanObject(b, userFieldsToRemove));
-    }
-    
-    if (data.catalog && Array.isArray(data.catalog)) {
-      data.catalog = data.catalog.map((c: any) => cleanObject(c, fieldsToRemove));
-    }
-    
-    try {
-      fs.writeFileSync(uPath, JSON.stringify(data, null, 2), "utf-8");
-    } catch (err) {
-      console.error(`Failed to save user data for ${u.uid}:`, err);
-    }
-  }
 
-  // 3. Clean local catalog.json if it exists
-  if (fs.existsSync(CATALOG_FILE)) {
-    try {
-      const raw = fs.readFileSync(CATALOG_FILE, "utf-8");
-      const catalog = JSON.parse(raw);
-      if (Array.isArray(catalog)) {
-        const cleaned = catalog.map(item => cleanObject(item, fieldsToRemove));
-        fs.writeFileSync(CATALOG_FILE, JSON.stringify(cleaned, null, 2), "utf-8");
-        console.log("Successfully cleaned local catalog.json");
+    // Clean/seed lockers for allowed local users
+    for (const u of updatedLocalUsers) {
+      const uPath = getUserDataPath(u.uid);
+      let data: any = {};
+      if (fs.existsSync(uPath)) {
+        try {
+          data = JSON.parse(fs.readFileSync(uPath, "utf-8"));
+        } catch (e) {
+          console.error(`Failed to parse user data for ${u.uid}:`, e);
+        }
       }
-    } catch (e) {
-      console.error("Failed to clean local catalog.json:", e);
+    
+      // Seed default locker if missing or empty or for admin/user default accounts
+      if (u.uid === "admin" || u.uid === "user" || !data.balls || !Array.isArray(data.balls) || data.balls.length === 0) {
+        data.balls = [...DEFAULT_LOCKER];
+        console.log(`Seeding default locker for local user ${u.uid}`);
+      } else {
+        data.balls = data.balls.map((b: any) => cleanObject(b, userFieldsToRemove));
+      }
+    
+      if (data.catalog && Array.isArray(data.catalog)) {
+        data.catalog = data.catalog.map((c: any) => cleanObject(c, fieldsToRemove));
+      }
+    
+      try {
+        fs.writeFileSync(uPath, JSON.stringify(data, null, 2), "utf-8");
+      } catch (err) {
+        console.error(`Failed to save user data for ${u.uid}:`, err);
+      }
+    }
+
+    // 3. Clean local catalog.json if it exists
+    if (fs.existsSync(CATALOG_FILE)) {
+      try {
+        const raw = fs.readFileSync(CATALOG_FILE, "utf-8");
+        const catalog = JSON.parse(raw);
+        if (Array.isArray(catalog)) {
+          const cleaned = catalog.map(item => cleanObject(item, fieldsToRemove));
+          fs.writeFileSync(CATALOG_FILE, JSON.stringify(cleaned, null, 2), "utf-8");
+          console.log("Successfully cleaned local catalog.json");
+        }
+      } catch (e) {
+        console.error("Failed to clean local catalog.json:", e);
+      }
     }
   }
 
@@ -1035,6 +1075,41 @@ const SERVICE_ACCOUNT_FILE = path.join(process.cwd(), "service-account.json");
 let dbAdmin: admin.firestore.Firestore | null = null;
 let isFirebaseAdminInitialized = false;
 
+function readBundledJson<T>(fileName: string, fallback: T): T {
+  try {
+    const filePath = path.join(BUNDLED_DATA_DIR, fileName);
+    if (fs.existsSync(filePath)) return JSON.parse(fs.readFileSync(filePath, "utf-8"));
+  } catch (err) {
+    console.error(`Failed to read bundled ${fileName}:`, err);
+  }
+  return fallback;
+}
+
+// Imports the production data that used to be read from data/*.json into Firestore.
+// Runs at most once per server instance (and, via a marker doc, once overall); the
+// catalog and preserved-image reads wait for it so they never see a half-imported state.
+let _jsonMigrationPromise: Promise<void> | null = null;
+function ensureJsonDataMigrated(): Promise<void> {
+  if (!dbAdmin) return Promise.resolve();
+  if (!_jsonMigrationPromise) {
+    const db = dbAdmin;
+    _jsonMigrationPromise = migrateJsonDataToFirestore(db, {
+      loadBundledCatalog: () => readBundledJson<BundledCatalogItem[]>("catalog.json", []),
+      loadBundledPreservedImages: () => readBundledJson<Record<string, PreservedImages>>("preserved_images.json", {}),
+      uploadImage: (value, folder) => uploadBase64ToStorage(value, folder),
+      log: msg => console.log(msg),
+    })
+      .then(result => {
+        if (!result.skipped) console.log("JSON data import into Firestore finished:", result);
+      })
+      .catch(err => {
+        console.error("JSON data import into Firestore failed; will retry on the next request:", err);
+        _jsonMigrationPromise = null;
+      });
+  }
+  return _jsonMigrationPromise;
+}
+
 let serviceAccountConfig: any = null;
 if (fs.existsSync(SERVICE_ACCOUNT_FILE)) {
   try {
@@ -1068,6 +1143,7 @@ if (serviceAccountConfig) {
     dbAdmin.settings({ ignoreUndefinedProperties: true });
     isFirebaseAdminInitialized = true;
     console.log("Firebase Admin SDK successfully initialized");
+    void ensureJsonDataMigrated();
 
 
     // Proactively seed default items and sync local catalog data on boot (skip on Vercel serverless cold starts)
@@ -1110,6 +1186,7 @@ if (serviceAccountConfig) {
           }
         }
         
+        await ensureJsonDataMigrated();
         console.log("Synchronizing Firestore catalog collection...");
         
         const catalogRef = dbAdmin!.collection("catalog");
@@ -1154,19 +1231,13 @@ if (serviceAccountConfig) {
           }
         }
 
-        const localCatalog = loadCatalog();
-        const localMap = new Map(localCatalog.map(c => [c.id, c]));
-
-        const firestoreItems: CatalogItem[] = Object.values(groupedRaw).map(item => {
-          const localItem = localMap.get(item.id);
-          return {
-            ...item,
-            groupColor: localItem?.groupColor !== undefined ? localItem.groupColor : !!item.groupColor,
-            groupVariation: localItem?.groupVariation !== undefined ? localItem.groupVariation : !!item.groupVariation,
-            bundleItems: (localItem?.bundleItems && localItem.bundleItems.length > 0) ? localItem.bundleItems : (item.bundleItems || []),
-            rarity: item.rarity || localItem?.rarity || 'common'
-          };
-        });
+        const firestoreItems: CatalogItem[] = Object.values(groupedRaw).map(item => ({
+          ...item,
+          groupColor: !!item.groupColor,
+          groupVariation: !!item.groupVariation,
+          bundleItems: item.bundleItems || [],
+          rarity: item.rarity || 'common'
+        }));
         const batch = dbAdmin!.batch();
         let needsCommit = false;
 
@@ -1188,8 +1259,7 @@ if (serviceAccountConfig) {
           console.log("Committed catalog ID migration/merging batch in Firestore.");
         }
 
-        saveCatalog(firestoreItems);
-        console.log(`Catalog sync complete. Firestore and local catalog.json are in sync with ${firestoreItems.length} items.`);
+        console.log(`Catalog sync complete with ${firestoreItems.length} items.`);
         if (process.env.CLEAN_DB === "true") {
           await cleanDatabaseFields();
         } else {
@@ -1393,7 +1463,8 @@ async function saveUserToDb(user: UserProfile): Promise<void> {
       await dbAdmin.collection("users").doc(docId).set(dataToSave, { merge: true });
       return;
     } catch (error) {
-      console.error("Firestore saveUserToDb failed, fallback to file:", error);
+      console.error("Firestore saveUserToDb failed:", error);
+      throw error;
     }
   }
   const users = loadUsers();
@@ -1413,7 +1484,8 @@ async function deleteUserFromDb(userId: string): Promise<boolean> {
       await deleteFirestoreDocAndSubcollections(dbAdmin.collection("users").doc(resolvedId));
       return true;
     } catch (error) {
-      console.error("Firestore deleteUserFromDb failed, fallback to file:", error);
+      console.error("Firestore deleteUserFromDb failed:", error);
+      throw error;
     }
   }
   const users = loadUsers();
@@ -1443,7 +1515,7 @@ async function getUserLocker(uid: string): Promise<any[] | null> {
         return docSnap.data()?.balls || null;
       }
     } catch (error) {
-      console.error("Firestore getUserLocker failed, fallback to file:", error);
+      console.error("Firestore getUserLocker failed:", error);
     }
     // Reviewer account fallback if locker subcollection does not exist yet in Firestore
     if (resolvedId === "u-applereviewer" || uid === "u-applereviewer") {
@@ -1470,7 +1542,8 @@ async function saveUserLocker(uid: string, balls: any[]): Promise<void> {
       await dbAdmin.collection("users").doc(resolvedId).collection("data").doc("locker").set({ balls }, { merge: true });
       return;
     } catch (error) {
-      console.error("Firestore saveUserLocker failed, fallback to file:", error);
+      console.error("Firestore saveUserLocker failed:", error);
+      throw error;
     }
   }
   saveUserData(resolvedId, { balls });
@@ -1493,11 +1566,11 @@ async function getUserRounds(uid: string): Promise<{ activeRound: any | null; ro
           }
         }
       } catch (error) {
-        console.error("Firestore getUserRounds failed, fallback to file:", error);
+        console.error("Firestore getUserRounds failed:", error);
       }
     }
   }
-  for (const cand of candidateIds) {
+  for (const cand of dbAdmin ? [] : candidateIds) {
     const data = loadUserData(cand);
     if (data && (data.activeRound !== undefined || data.roundHistory !== undefined)) {
       return {
@@ -1537,7 +1610,8 @@ async function saveUserRounds(uid: string, payload: { activeRound?: any; roundHi
       }
       return;
     } catch (error) {
-      console.error("Firestore saveUserRounds failed, fallback to file:", error);
+      console.error("Firestore saveUserRounds failed:", error);
+      throw error;
     }
   }
   const existing = loadUserData(resolvedId) || {};
@@ -1557,18 +1631,15 @@ async function saveUserRounds(uid: string, payload: { activeRound?: any; roundHi
 
 async function getGlobalCatalog(): Promise<CatalogItem[]> {
   if (dbAdmin) {
-    try {
-      const snapshot = await dbAdmin.collection("catalog").get();
-      if (!snapshot.empty) {
-        const items: CatalogItem[] = [];
-        snapshot.forEach(doc => {
-          items.push({ id: doc.id, ...doc.data() } as CatalogItem);
-        });
-        return items;
-      }
-    } catch (error) {
-      console.error("Firestore getGlobalCatalog failed, fallback to file:", error);
-    }
+    // Firestore is the only source; an empty collection means the catalog is empty
+    // (e.g. after an admin cleared it). Read errors propagate as a 500.
+    await ensureJsonDataMigrated();
+    const snapshot = await dbAdmin.collection("catalog").get();
+    const items: CatalogItem[] = [];
+    snapshot.forEach(doc => {
+      items.push({ id: doc.id, ...doc.data() } as CatalogItem);
+    });
+    return items;
   }
   return loadCatalog();
 }
@@ -1586,8 +1657,10 @@ async function saveGlobalCatalogItem(item: CatalogItem): Promise<void> {
         }
       });
       await dbAdmin.collection("catalog").doc(id).set(firestoreData, { merge: true });
+      return;
     } catch (error) {
       console.error("Firestore saveGlobalCatalogItem failed:", error);
+      throw error;
     }
   }
   const catalog = loadCatalog();
@@ -1601,18 +1674,18 @@ async function saveGlobalCatalogItem(item: CatalogItem): Promise<void> {
 }
 
 async function deleteGlobalCatalogItem(id: string): Promise<boolean> {
-  let firestoreSuccess = true;
   if (dbAdmin) {
     try {
       await dbAdmin.collection("catalog").doc(id).delete();
+      return true;
     } catch (error) {
       console.error("Firestore deleteGlobalCatalogItem failed:", error);
-      firestoreSuccess = false;
+      return false;
     }
   }
   const catalog = loadCatalog();
   const idx = catalog.findIndex(c => c.id === id);
-  if (idx === -1) return firestoreSuccess;
+  if (idx === -1) return true;
   catalog.splice(idx, 1);
   saveCatalog(catalog);
   return true;
@@ -2684,10 +2757,12 @@ app.post("/api/users/:uid/wishlist", async (req, res) => {
       }
     } catch (e) {
       console.error("Error updating wishlist in Firestore", e);
+      return res.status(500).json({ error: "Failed to save wishlist." });
     }
+    return res.status(404).json({ error: "User not found" });
   }
 
-  // Fallback to local file if Firestore is disabled
+  // Local file store (no Firestore)
   const users = await getUsersList();
   const user = users.find(u => u.uid === resolvedId);
   if (user) {
@@ -2725,10 +2800,12 @@ app.post("/api/users/:uid/wishlist/clear", async (req, res) => {
       }
     } catch (e) {
       console.error("Error clearing wishlist in Firestore", e);
+      return res.status(500).json({ error: "Failed to save wishlist." });
     }
+    return res.status(404).json({ error: "User not found" });
   }
 
-  // Fallback to local file if Firestore is disabled
+  // Local file store (no Firestore)
   const users = await getUsersList();
   const user = users.find(u => u.uid === resolvedId);
   if (user) {
@@ -3442,19 +3519,13 @@ app.delete("/api/users/:id", async (req, res) => {
 // Fetch current searchable Ball Vault Catalog
 app.get("/api/catalog", async (req, res) => {
   const catalog = await getGlobalCatalog();
-  const localCatalog = loadCatalog();
-  const localMap = new Map(localCatalog.map(c => [c.id, c]));
-  const merged = catalog.map(c => {
-    const local = localMap.get(c.id);
-    return {
-      ...c,
-      groupColor: local?.groupColor !== undefined ? local.groupColor : !!c.groupColor,
-      groupVariation: local?.groupVariation !== undefined ? local.groupVariation : !!c.groupVariation,
-      bundleItems: (local?.bundleItems && local.bundleItems.length > 0) ? local.bundleItems : (c.bundleItems || []),
-      rarity: c.rarity || local?.rarity || 'common'
-    };
-  });
-  res.json(merged);
+  res.json(catalog.map(c => ({
+    ...c,
+    groupColor: !!c.groupColor,
+    groupVariation: !!c.groupVariation,
+    bundleItems: c.bundleItems || [],
+    rarity: c.rarity || 'common'
+  })));
 });
 
 // POST: Add new design to catalog (Admin only)
@@ -3557,10 +3628,19 @@ app.post("/api/catalog/bulk", async (req, res) => {
   }
 
   const createdItems = Object.values(groupedItems);
-  const localCatalog = loadCatalog();
-  const localPreserved = loadPreservedImagesLocal();
 
   if (dbAdmin) {
+    // Saved images for any of these designs that are missing images (Firestore only).
+    const localPreserved: Record<string, PreservedImages> = {};
+    const needImages = createdItems.filter(i => !i.customImage || !i.customImageSleeve || !i.customImageBox);
+    if (needImages.length > 0) {
+      await ensureJsonDataMigrated();
+      const refs = needImages.map(i => dbAdmin!.collection("preserved_images").doc(i.id));
+      const snaps = await dbAdmin.getAll(...refs);
+      for (const snap of snaps) {
+        if (snap.exists) localPreserved[snap.id] = snap.data() as PreservedImages;
+      }
+    }
     try {
       let batch = dbAdmin.batch();
       let opCount = 0;
@@ -3613,23 +3693,6 @@ app.post("/api/catalog/bulk", async (req, res) => {
           opCount++;
         }
 
-        // Update in-memory fallback list
-        const idx = localCatalog.findIndex(c => c.id === newId);
-        if (idx > -1) {
-          localCatalog[idx] = newItem;
-        } else {
-          localCatalog.push(newItem);
-        }
-
-        if (resolvedImage || resolvedImageSleeve || resolvedImageBox) {
-          localPreserved[newId] = {
-            ...(localPreserved[newId] || {}),
-            ...(resolvedImage ? { customImage: resolvedImage } : {}),
-            ...(resolvedImageSleeve ? { customImageSleeve: resolvedImageSleeve } : {}),
-            ...(resolvedImageBox ? { customImageBox: resolvedImageBox } : {})
-          };
-        }
-
         // Limit each batch to 10 operations (5 items max)
         if (opCount >= 10) {
           batch = dbAdmin.batch();
@@ -3647,6 +3710,8 @@ app.post("/api/catalog/bulk", async (req, res) => {
     }
   } else {
     // Non-Firestore local file fallback path
+    const localCatalog = loadCatalog();
+    const localPreserved = loadPreservedImagesLocal();
     for (const newItem of createdItems) {
       const newId = newItem.id;
       let resolvedImage = newItem.customImage;
@@ -3682,11 +3747,11 @@ app.post("/api/catalog/bulk", async (req, res) => {
         };
       }
     }
-  }
 
-  // Save changes to local disk once
-  saveCatalog(localCatalog);
-  savePreservedImagesLocal(localPreserved);
+    // Save changes to local disk once
+    saveCatalog(localCatalog);
+    savePreservedImagesLocal(localPreserved);
+  }
 
   res.json({ success: true, count: createdItems.length, items: createdItems });
 });
@@ -3725,7 +3790,7 @@ app.post("/api/catalog/clear", async (req, res) => {
     }
   }
 
-  // Save empty catalog locally
+  // Save empty catalog locally (no-op when Firestore is the store)
   saveCatalog([]);
 
   res.json({ success: true, message: "Successfully cleared all catalog designs." });
@@ -3908,6 +3973,18 @@ app.get("/api/admin/status", async (req, res) => {
     hasServiceAccount: fs.existsSync(SERVICE_ACCOUNT_FILE),
     envBucket: process.env.VITE_FIREBASE_STORAGE_BUCKET || process.env.FIREBASE_STORAGE_BUCKET || "none"
   });
+});
+
+// Errors passed on by the async route wrapper near the top of this file.
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) return next(err);
+  const status = Number(err?.status || err?.statusCode) || 500;
+  if (status < 500) {
+    // e.g. malformed or oversized JSON bodies from express.json()
+    return res.status(status).json({ error: err?.expose ? err.message : "Bad request." });
+  }
+  console.error(`Unhandled error on ${req.method} ${req.originalUrl}:`, err);
+  res.status(500).json({ error: "Something went wrong saving or loading your data. Please try again." });
 });
 
 async function startServer() {
